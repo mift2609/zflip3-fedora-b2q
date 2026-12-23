@@ -68,7 +68,15 @@ if [ ! -d "$ROOT/usr/lib/modules/$KREL" ]; then
 fi
 install -Dm644 "$KDIR/kernel.config" "$ROOT/boot/config-$KREL"
 install -Dm644 "$CACHE/linux.img" "$ROOT/boot/linux-zflip3.img"
-install -Dm644 "$PORT/userspace/rootfs/etc/fstab" "$ROOT/etc/fstab"
+mkdir -p "$ROOT/boot/fedora"
+gzip -dc "$KDIR/Image.gz" > "$ROOT/boot/fedora/Image"
+install -Dm644 "$KDIR/sm8350-samsung-b2q.dtb" "$ROOT/boot/fedora/sm8350-samsung-b2q.dtb"
+install -Dm644 "$KDIR/kernel.config" "$ROOT/boot/fedora/config-$KREL"
+cat > "$ROOT/etc/fstab" <<'EOF'
+# Dualboot layout: OpenWrt on sda26, Fedora root on userdata sda36 (ext4)
+/dev/sda36  /  ext4  rw,noatime  0 0
+/swapfile   none  swap  defaults,pri=10  0 0
+EOF
 mkdir -p "$ROOT/etc/sddm.conf.d" "$ROOT/etc/systemd/system/multi-user.target.wants"
 cat > "$ROOT/etc/sddm.conf.d/10-b2q.conf" <<EOF
 [Autologin]

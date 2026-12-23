@@ -2,8 +2,6 @@ name: fedora-7.3.10-b2q
 
 on:
   workflow_dispatch:
-  push:
-    paths: ['configs/**', 'patches/**', '.github/**', 'scripts/**']
 
 permissions:
   contents: read
