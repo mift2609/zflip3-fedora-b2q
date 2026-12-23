@@ -1,0 +1,153 @@
+name: fedora-7.3.10-b2q
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ['configs/**', 'patches/**', '.github/**', 'scripts/**']
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      KVER: 7.3.10
+      SERIES: v7.x
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev cpio xz-utils zstd rsync \
+            build-essential ca-certificates curl
+
+      - name: Fetch + verify kernel source
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "linux-$KVER.tar.xz" "https://cdn.kernel.org/pub/linux/kernel/$SERIES/linux-$KVER.tar.xz"
+          curl -fsSL -o sums.asc "https://cdn.kernel.org/pub/linux/kernel/$SERIES/sha256sums.asc"
+          grep "linux-$KVER.tar.xz" sums.asc | sha256sum -c -
+          tar -xf "linux-$KVER.tar.xz"
+
+      - name: Apply b2q patches
+        run: |
+          set -euo pipefail
+          cd "linux-$KVER"
+          for p in ../patches/linux/*.patch; do
+            echo "apply $(basename "$p")"
+            patch -Np1 < "$p"
+          done
+
+      - name: Configure Fedora full-driver kernel
+        run: |
+          set -euo pipefail
+          cd "linux-$KVER"
+          echo "-2" > localversion.10-pkgrel
+          echo "-zflip3" > localversion.20-pkgname
+          cp ../configs/nura-sm8350.config .config
+          scripts/kconfig/merge_config.sh -m .config ../configs/b2q.fragment
+          make olddefconfig
+          for s in FB_SIMPLE FRAMEBUFFER_CONSOLE PINCTRL_SM8350 SCSI_UFS_QCOM \
+                   EXT4_FS F2FS_FS F2FS_FS_SECURITY USB_DWC3_QCOM PHY_QCOM_QMP_COMBO \
+                   PHY_QCOM_USB_SNPS_FEMTO_V2 USB_CONFIGFS USB_CONFIGFS_ACM BLK_DEV_DM \
+                   MFD_MAX77705 DRM_PANEL_SAMSUNG_S6E36W3 TOUCHSCREEN_ZINITIX; do
+            grep -qE "^CONFIG_$s=[ym]" .config || { echo "missing CONFIG_$s" >&2; exit 1; }
+          done
+          for s in ATH11K_PCI QCOM_Q6V5_PAS; do
+            grep -qE "^CONFIG_$s=[ym]" .config || { echo "missing CONFIG_$s" >&2; exit 1; }
+          done
+          ! grep -qx 'CONFIG_DRM_SIMPLEDRM=y' .config
+          make -s kernelrelease > ../kernelrelease
+          echo "kernelrelease=$(cat ../kernelrelease)"
+
+      - name: Cover display as the primary output
+        run: |
+          set -euo pipefail
+          cd "linux-$KVER"
+          P=drivers/gpu/drm/panel/panel-samsung-s6e36w3.c
+          grep -q 'connector->display_info.non_desktop = true;' "$P"
+          sed -i 's/connector->display_info.non_desktop = true;/connector->display_info.non_desktop = false;/' "$P"
+          ! grep -q 'connector->display_info.non_desktop = true;' "$P"
+          D=arch/arm64/boot/dts/qcom/sm8350-samsung-b2q.dts
+          printf '\n/* zflip3: panel utama rusak -> hanya cover (DSI1) dipakai */\n&mdss_dsi0 {\n\tstatus = "disabled";\n};\n' >> "$D"
+          printf '\n&usb_1_dwc3 {\n\trole-switch-default-mode = "peripheral";\n};\n' >> "$D"
+
+      - name: Build Image.gz, DTB, modules
+        run: |
+          set -euo pipefail
+          cd "linux-$KVER"
+          make -j"$(nproc)" Image.gz dtbs modules
+          mkdir -p ../out
+          cp arch/arm64/boot/Image.gz ../out/
+          cp arch/arm64/boot/dts/qcom/sm8350-samsung-b2q.dtb ../out/
+          make modules_install INSTALL_MOD_PATH="$PWD/../out/modules-root"
+          cp .config ../out/kernel.config
+          cp ../kernelrelease ../out/
+          cd ../out
+          tar --use-compress-program=zstd -cf modules.tar.zst -C modules-root lib
+          rm -rf modules-root
+          sha256sum Image.gz sm8350-samsung-b2q.dtb modules.tar.zst kernel.config kernelrelease > SHA256SUMS
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-7.3.10-full
+          path: out/*
+          if-no-files-found: error
+          include-hidden-files: true
+
+  rootfs:
+    needs: kernel
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout b2q port (fstab + firmware config)
+        uses: actions/checkout@v4
+        with:
+          repository: noas-slopware/linux-zflip3
+          ref: ce0353f99c7f264353d2824126b19539b9687f1d
+          path: port
+          fetch-depth: 1
+
+      - name: Deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            zstd xz-utils aria2 btrfs-progs
+
+      - name: Kernel from this run
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-7.3.10-full
+          path: out/kernel
+
+      - name: Download sources
+        run: |
+          set -euo pipefail
+          mkdir -p cache
+          aria2c -c -x 8 -s 8 -d cache -o fedora.raw.xz \
+            https://dl.fedoraproject.org/pub/fedora/linux/releases/45/KDE/aarch64/images/Fedora-KDE-Desktop-Disk-45-1.4.aarch64.raw.xz
+          echo '457aab551cc4e1f11263013462b239c54e0a7c84b060cf434d4285ce4ae73f82  fedora.raw.xz' |
+            (cd cache && sha256sum -c -)
+          aria2c -c -x 4 -s 4 -d cache -o arch.tar.zst \
+            https://github.com/noas-slopware/linux-zflip3/releases/download/arch-ports-2026.11.18/archlinux-zflip3-2026.11.18-rootfs.tar.zst
+          curl -fL -o cache/linux.img.zst \
+            https://github.com/noas-slopware/linux-zflip3/releases/download/arch-ports-2026.11.18/archlinux-zflip3-2026.11.18-linux.img.zst
+          zstd -d -f cache/linux.img.zst -o cache/linux.img
+
+      - name: Assemble + pack rootfs
+        run: sudo bash scripts/build-rootfs-gh.sh
+
+      - name: Upload rootfs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fedora45-kde-rootfs-7.3.10
+          path: artifact/*
+          retention-days: 7
+          if-no-files-found: error
