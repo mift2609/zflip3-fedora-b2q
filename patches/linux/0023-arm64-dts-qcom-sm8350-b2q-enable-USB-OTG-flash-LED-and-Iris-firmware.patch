@@ -100,7 +100,7 @@ index d2a3b4d38..555e5ce60 100644
  &iris {
  	status = "okay";
 -	firmware-name = "qcom/sm8350/Samsung/b2q/vpu20_p4.mbn";
-+	firmware-name = "qcom/sm8350/Samsung/b2q/vpu20_4v.mbn";
++	firmware-name = "qcom/vpu/vpu20_p4.mbn";
  };
  
  &mpss {
