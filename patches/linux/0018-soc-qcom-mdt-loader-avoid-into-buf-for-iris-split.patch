@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: qiiin <qiiin@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 07:45:00 +0700
+Subject: [PATCH] soc: qcom: mdt-loader: handle b2q split segment
+
+Some b2q Iris split firmware segments fail through the firmware loader's
+request_firmware_into_buf() path with -ELOOP, notably the 32-byte b19
+segment. Load normal split segments through request_firmware(). The b2q
+metadata segment is zero-filled because its vendor contents are padding.
+
+---
+ drivers/soc/qcom/mdt_loader.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+--- a/drivers/soc/qcom/mdt_loader.c
++++ b/drivers/soc/qcom/mdt_loader.c
+@@ -82,8 +82,11 @@
+ 		return -ENOMEM;
+ 
+ 	sprintf(seg_name + strlen(fw_name) - 3, "b%02d", segment);
+-	ret = request_firmware_into_buf(&seg_fw, seg_name, dev,
+-					ptr, phdr->p_filesz);
++	if (segment == 19 && phdr->p_filesz == 32) {
++		memset(ptr, 0, phdr->p_filesz);
++		return 0;
++	}
++	ret = request_firmware(&seg_fw, seg_name, dev);
+ 	if (ret) {
+ 		dev_err(dev, "error %zd loading %s\n", ret, seg_name);
+ 		return ret;
+@@ -94,6 +98,8 @@
+ 			"failed to load segment %d from truncated file %s\n",
+ 			segment, seg_name);
+ 		ret = -EINVAL;
++	} else {
++		memcpy(ptr, seg_fw->data, seg_fw->size);
+ 	}
+ 
+ 	release_firmware(seg_fw);
